@@ -1,6 +1,6 @@
 ﻿[package]
 name = "hum"
-version = "1.0.0"
+version = "1.0.1"
 edition = "2021"
 description = "Use your phone as your PC's microphone, over Wi-Fi"
 authors = ["Sandesh Pandey"]
@@ -40,6 +40,10 @@ features = [
     "Win32_Graphics_Dxgi",
     "Win32_Graphics_Dxgi_Common",
     "Win32_Graphics_Gdi",
+    "Win32_Media_Audio",
+    "Win32_Security",
+    "Win32_System_Com_StructuredStorage",
+    "Win32_System_Variant",
     "Win32_System_Com",
     "Win32_System_Com_Urlmon",
     "Win32_System_LibraryLoader",

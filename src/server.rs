@@ -55,6 +55,8 @@ pub struct Info {
     pub url: String,
     pub device: String,
     pub cable: bool,
+    /// Playing into the cable in exclusive mode, out of screen shares' reach.
+    pub exclusive: bool,
     /// VB-Cable's driver is there (its CABLE Output records) but its playback device
     /// isn't: Windows can leave it "phantom" after a restart. A repair, not an install.
     pub broken: bool,
@@ -70,6 +72,7 @@ pub static INFO: Mutex<Info> = Mutex::new(Info {
     url: String::new(),
     device: String::new(),
     cable: false,
+    exclusive: false,
     broken: false,
     phones: 0,
     rate: 0,
@@ -130,20 +133,51 @@ pub fn update(f: impl FnOnce(&mut Info)) {
 
 /// One output's queue of mono samples at the phone's rate; its callback resamples.
 #[derive(Default)]
-struct Lane {
+pub(crate) struct Lane {
     q: VecDeque<f32>,
     pos: f32,
     primed: bool,
 }
-const CABLE: usize = 0;
+
+impl Lane {
+    /// The next output sample: linear resampling by `step` (phone rate / output rate),
+    /// after a 40 ms cushion; silence while there's nothing to play.
+    pub(crate) fn pull(&mut self, rate: f32, step: f32) -> f32 {
+        if !self.primed && self.q.len() as f32 >= rate * 0.04 {
+            self.primed = true;
+        }
+        if !self.primed {
+            return 0.0;
+        }
+        if self.q.len() < 2 {
+            self.primed = false;
+            return 0.0;
+        }
+        let v = self.q[0] + (self.q[1] - self.q[0]) * self.pos;
+        self.pos += step;
+        while self.pos >= 1.0 && !self.q.is_empty() {
+            self.q.pop_front();
+            self.pos -= 1.0;
+        }
+        v
+    }
+}
+pub(crate) const CABLE: usize = 0;
 const MONITOR: usize = 1;
 
 /// The phone's audio, fed to two lanes: VB-Cable, and (while Listen is on) the speakers.
-struct Buf {
-    rate: f32,
-    lanes: [Lane; 2],
+pub(crate) struct Buf {
+    pub(crate) rate: f32,
+    pub(crate) lanes: [Lane; 2],
 }
-type Shared = Arc<Mutex<Buf>>;
+pub(crate) type Shared = Arc<Mutex<Buf>>;
+
+/// What plays into VB-Cable: exclusive mode when Windows allows it (screen shares'
+/// per-app audio capture can't see it), shared mode otherwise.
+enum Output {
+    Exclusive(#[allow(dead_code)] crate::exclusive::Exclusive),
+    Shared(#[allow(dead_code)] cpal::Stream),
+}
 
 /// Runs the audio outputs and the server, each on its own thread.
 pub fn start() {
@@ -259,7 +293,7 @@ pub const NO_OUTPUT: &str = "Not playing anywhere";
 /// Opens VB-Cable's playback device. Without one there's no output at all: a mic must
 /// never come out of the speakers, where screen shares and desktop-audio capture
 /// would pick it up. The audio thread keeps looking and opens the cable when it shows.
-fn open_output(buf: Shared, lost: Arc<AtomicBool>) -> Res<Option<cpal::Stream>> {
+fn open_output(buf: Shared, lost: Arc<AtomicBool>) -> Res<Option<Output>> {
     let host = cpal::default_host();
     let Some(dev) = find_cable(&host) else {
         let broken = cable_driver_present(&host);
@@ -278,14 +312,21 @@ fn open_output(buf: Shared, lost: Arc<AtomicBool>) -> Res<Option<cpal::Stream>> 
         return Ok(None);
     };
     let name = dev.name()?;
+    // Exclusive mode first: the sound goes straight to the cable, past the Windows
+    // mixer that screen shares (Discord's included) capture every app's audio from.
+    let (output, exclusive) = match crate::exclusive::open(&name, buf.clone(), lost.clone()) {
+        Ok(x) => (Output::Exclusive(x), true),
+        Err(_) => (Output::Shared(play(&dev, buf, CABLE, lost)?), false),
+    };
     update(|i| {
         i.device = name;
         i.cable = true;
+        i.exclusive = exclusive;
         i.broken = false;
         i.error = None;
         i.install = Install::Idle;
     });
-    Ok(Some(play(&dev, buf, CABLE, lost)?))
+    Ok(Some(output))
 }
 
 /// Listen's output: the default speakers, playing the monitor lane. Returns the stream
@@ -320,23 +361,7 @@ fn build<T: SizedSample + FromSample<f32>>(dev: &cpal::Device, cfg: &cpal::Strea
             let step = rate / out_rate;
             let l = &mut b.lanes[lane];
             for frame in data.chunks_mut(ch) {
-                let mut v = 0.0;
-                if !l.primed && l.q.len() as f32 >= rate * 0.04 {
-                    l.primed = true; // 40 ms of cushion before playing
-                }
-                if l.primed {
-                    if l.q.len() < 2 {
-                        l.primed = false;
-                    } else {
-                        v = l.q[0] + (l.q[1] - l.q[0]) * l.pos;
-                        l.pos += step;
-                        while l.pos >= 1.0 && !l.q.is_empty() {
-                            l.q.pop_front();
-                            l.pos -= 1.0;
-                        }
-                    }
-                }
-                let s = T::from_sample(v);
+                let s = T::from_sample(l.pull(rate, step));
                 frame.iter_mut().for_each(|x| *x = s);
             }
         },

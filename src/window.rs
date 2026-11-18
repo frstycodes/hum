@@ -586,9 +586,9 @@ impl Ui {
 
     /// Where the sound goes, and the way to get VB-Cable when it's missing.
     fn paint_foot(&self) -> Result<()> {
-        let (device, cable, broken, install, error) = {
+        let (device, cable, exclusive, broken, install, error) = {
             let i = INFO.lock().unwrap();
-            (i.device.clone(), i.cable, i.broken, i.install.clone(), i.error.clone())
+            (i.device.clone(), i.cable, i.exclusive, i.broken, i.install.clone(), i.error.clone())
         };
         let button = install_button();
         let listen = server::listening();
@@ -603,6 +603,8 @@ impl Ui {
                 // Listen puts you on the speakers, where screen shares can hear you
                 _ if listen && button.is_none() => ("Listening on your speakers: screen shares can hear it.".into(), paint::warn_text()),
                 _ if listen => ("Screen shares can hear Listen.".into(), paint::warn_text()),
+                // shared mode (Windows wouldn't give exclusive): screen shares' app-audio capture sees it
+                (None, true, _) if !exclusive => ("Screen shares may pick up your voice.".into(), paint::warn_text()),
                 (None, true, _) => ("In your app, choose “CABLE Output” as the microphone.".into(), paint::dim()),
                 (None, false, Install::Idle) if broken => ("VB-Cable needs a repair.".into(), paint::warn_text()),
                 (None, false, Install::Idle) => ("Hum needs VB-Cable to be a mic.".into(), paint::warn_text()),

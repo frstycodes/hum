@@ -5,6 +5,7 @@
 
 #![windows_subsystem = "windows"]
 
+mod exclusive;
 mod firewall;
 mod gfx;
 mod install;
